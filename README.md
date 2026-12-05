@@ -21,7 +21,7 @@ It is a Claude artifact: plain HTML and JavaScript, no build step. Data comes fr
 | Google Sheets | Application Tracker: Roles, Founder Outreach, LinkedIn Alerts Log tabs (read, plus status and queue writes) |
 | Gmail | Sent mail, replies, bounce notices, drafts list; saves drafts |
 | Google Drive | Reads the Application Profile doc |
-| Apollo.io | `apollo_people_match` for verified work emails (1 credit per match). People search is not on Apollo's free plan, so the page asks for a name when there is none |
+| Apollo.io | `apollo_people_match` for verified work emails (1 credit per match), `apollo_users_api_profile` for the credit balance. Credits are rationed: each company gets a reply-likelihood score (news freshness, hiring signals, stage, role fit, location, re-ranked by Claude) and only scores of 55+ within a weekly budget (default 10) get a lookup. People search is not on Apollo's free plan, so the page asks for a name when there is none |
 | Claude Code Remote | Last and next run of each scheduled task |
 
 ## Files

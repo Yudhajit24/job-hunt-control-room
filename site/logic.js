@@ -356,6 +356,37 @@
   }
   const ACTION_LABEL = { reply: 'Reply', redirect: 'New lead', followup: 'Follow up', fix: 'Find address', nudge: 'Check in' };
 
+  /* ---------- Apollo worthiness: who deserves a credit ---------- */
+  const DEEPTECH = /robot|space|satellite|semiconductor|fusion|drone|rocket|aerospace|biotech|chemical|materials|hardware|venom|diesel|reactor|propulsion|actuator|sensor|defen[cs]e|jet engine/i;
+  const HIRING = /hiring|expand(ing)? (the )?team|strategic hires|plans to hire|team build|founder'?s office|leadership team|growing .*team|india hiring|sales, ops/i;
+  function apolloScore(a, c) {
+    const now = (c && c.now) || Date.now(), roles = (c && c.roles) || [];
+    const why = [];
+    let sc = 0;
+    const text = [a.row && a.row.what, a.row && a.row.signal, a.row && a.row.notes, a.role && a.role.role, a.role && a.role.why].filter(Boolean).join(' ');
+    if (a.type === 'nudge') {
+      const fit = Number(a.role.fit) || 3;
+      sc = 30 + fit * 8; why.push('Applied, fit ' + fit);
+      if (a.age <= 10) { sc += 10; why.push('applied ' + Math.round(a.age) + ' days ago'); }
+      if (/bengaluru|bangalore/i.test(a.role.location)) { sc += 6; why.push('Bengaluru'); }
+    } else {
+      const r = a.row;
+      sc = a.type === 'followup' ? 34 : 26;
+      const age = (now - isoTime(r.found)) / DAY;
+      if (age <= 7) { sc += 20; why.push('fresh news, ' + Math.max(0, Math.round(age)) + ' days old'); } else if (age <= 14) { sc += 12; why.push('news ' + Math.round(age) + ' days old'); } else if (age <= 30) sc += 4; else { sc -= 10; why.push('older news'); }
+      const posted = roles.find((x) => companyKey(x.company) === companyKey(r.company));
+      if (posted || channelOfOut(r) === 'appmail') { sc += 22; why.push(posted ? 'has a ' + posted.role + ' role' : 'role posted'); if (posted && Number(posted.fit) >= 4) sc += 6; }
+      if (HIRING.test(text)) { sc += 14; why.push('says it is hiring'); }
+      if (/pre-?seed|\bseed\b|angel/i.test(r.signal)) { sc += 8; why.push('early stage, founders reachable'); }
+      if (/series [c-f]|\$\s?[5-9]\d\s?m|\$\s?\d{3}|rs\.?\s?\d{3,}\s?cr/i.test(r.signal)) sc -= 6;
+      if (DEEPTECH.test(text)) { sc -= 22; why.push('deep-tech, few product roles'); }
+      if (/bengaluru|bangalore|hsr|koramangala/i.test(text)) { sc += 8; why.push('Bengaluru'); }
+      if (a.quality === 'generic') { sc += 6; why.push('only a generic inbox so far'); }
+      if (r.status === 'Bounced') { sc += 4; why.push('first email bounced'); }
+    }
+    return { score: Math.max(0, Math.min(100, Math.round(sc))), why };
+  }
+
   /* ---------- Claude output parsing ---------- */
   function parseJSONArray(text) {
     const t = s(text);
@@ -448,6 +479,6 @@
     return people.slice().sort((a, b) => score(a) - score(b));
   }
 
-  const api = { ME, DAY, emails, norm, domainOf, isMe, isGenericAddr, idTime, localISO, startOfToday, isoTime, countBy, parseRoles, parseOutreach, parseAlerts, channelOfRole, channelOfOut, CHANNEL_LABEL, sourceBucket, cityOf, typeOf, blockerOf, skipReasonOf, addrQuality, QUALITY_LABEL, sentIndex, sentHit, outreachDomains, rowForSender, companyKey, matchCompany, stripQuoted, classify, INTENT_LABEL, pocName, splitName, guessDomain, cleanDashes, shortCo, computeStats, buildActions, outcomeOf, OUTCOME_LABEL, humanReply, replyKind, ACTION_LABEL, parseJSONArray, cleanAnalysis, buildApolloInput, findEmail, findPeople, rankPeople, APPLIED };
+  const api = { ME, DAY, emails, norm, domainOf, isMe, isGenericAddr, idTime, localISO, startOfToday, isoTime, countBy, parseRoles, parseOutreach, parseAlerts, channelOfRole, channelOfOut, CHANNEL_LABEL, sourceBucket, cityOf, typeOf, blockerOf, skipReasonOf, addrQuality, QUALITY_LABEL, sentIndex, sentHit, outreachDomains, rowForSender, companyKey, matchCompany, stripQuoted, classify, INTENT_LABEL, pocName, splitName, guessDomain, cleanDashes, shortCo, computeStats, buildActions, outcomeOf, OUTCOME_LABEL, humanReply, replyKind, ACTION_LABEL, parseJSONArray, cleanAnalysis, apolloScore, buildApolloInput, findEmail, findPeople, rankPeople, APPLIED };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.JH = api;
 })(typeof window !== 'undefined' ? window : globalThis);

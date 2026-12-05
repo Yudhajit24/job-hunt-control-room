@@ -34,7 +34,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /* One viewer's conveniences: handled and snoozed items, unsent draft text, Claude's reads, Apollo finds. */
 const LS = 'jhcr:v2';
-let store = { handled: {}, snooze: {}, drafts: {}, texts: {}, ana: {}, apollo: {}, plan: null, goals: { apps: 20, people: 60 }, today: null, lastSeen: 0 };
+let store = { handled: {}, snooze: {}, drafts: {}, texts: {}, ana: {}, apollo: {}, plan: null, goals: { apps: 20, people: 60 }, today: null, lastSeen: 0, apBudget: 10, apLog: [], apRank: null, names: {} };
 try { const raw = localStorage.getItem(LS); if (raw) store = Object.assign(store, JSON.parse(raw)); } catch (e) {}
 let saveT = 0;
 const save = () => { clearTimeout(saveT); saveT = setTimeout(() => { try { localStorage.setItem(LS, JSON.stringify(store)); } catch (e) {} }, 150); };
@@ -51,7 +51,7 @@ function celebrate(msg) {
   document.body.appendChild(c); setTimeout(() => c.remove(), 1600);
 }
 function bump(k, msg) { todayLog()[k]++; save(); if (msg) celebrate(msg); }
-const S = { roles: null, out: null, alerts: null, sent: null, replies: null, drafts: null, bounces: null, tasks: null, profile: null, err: {}, loading: false, at: 0, tab: 'numbers', ed: {}, busy: {}, q: '', chan: 'all', stat: 'all', actF: 'all', showN: 25, pipeN: 120, undo: null, bulk: null, anaBusy: false, planBusy: false, install: 'unavailable', inApp: false, editGoals: false, showRest: false, drill: null, dq: '', dN: 60, adhoc: {} };
+const S = { roles: null, out: null, alerts: null, sent: null, replies: null, drafts: null, bounces: null, tasks: null, profile: null, err: {}, loading: false, at: 0, tab: 'numbers', ed: {}, busy: {}, q: '', chan: 'all', stat: 'all', actF: 'all', showN: 25, pipeN: 120, undo: null, bulk: null, anaBusy: false, planBusy: false, install: 'unavailable', inApp: false, apProfile: null, apRankBusy: false, editBudget: false, editGoals: false, showRest: false, drill: null, dq: '', dN: 60, adhoc: {} };
 let mcp = null, sample = null, desk = null, loadSeq = 0, st = null, actions = [];
 
 function errText(e, server) {
@@ -123,7 +123,8 @@ async function loadAll(fresh) {
   if (seq !== loadSeq) return;
   S.loading = false;
   render();
-  if (S.replies && sample) { await analyzeReplies(); await autoDraftTop(); await makePlan(false); }
+  loadApolloProfile();
+  if (S.replies && sample) { await analyzeReplies(); await autoDraftTop(); await makePlan(false); await rankApolloWithClaude(false); }
 }
 async function searchAll(query, pages, fresh, view) {
   let token = '', threads = [];
@@ -476,7 +477,7 @@ function drillSpec(id) {
   const byFit = (a, b) => (Number(b.fit) || 0) - (Number(a.fit) || 0) || (b.found > a.found ? 1 : -1);
   const byNew = (a, b) => ((b.appliedOn || b.found) > (a.appliedOn || a.found) ? 1 : -1);
   const sentMsgs = (S.sent && S.sent.msgs) || [];
-  const bulkFix = (rows) => ({ apollo: rows.filter((r) => !store.apollo['o' + r.row]).map((r) => itemForOut(r)).filter((a) => a && nameFor(a)), queue: rows.map((r) => itemForOut(r)).filter((a) => a && a.type === 'fix' && a.ap && !a.ap.none) });
+  const bulkFix = (rows) => ({ apollo: rows.filter((r) => !store.apollo['o' + r.row]).map((r) => itemForOut(r)).filter((a) => a && nameFor(a) && inShortlist(a)), queue: rows.map((r) => itemForOut(r)).filter((a) => a && a.type === 'fix' && a.ap && !a.ap.none) });
   switch (kind) {
     case 'sent': { const rows = out.filter((r) => r.status === 'Sent').sort((a, b) => ((J.sentHit(S.sent, b) || {}).at || 0) - ((J.sentHit(S.sent, a) || {}).at || 0)); return { title: plural(rows.length, 'cold email') + ' sent', lede: 'Newest first. Each one shows the reply if there is one, or lets you draft a follow-up now with Claude.', cards: outItems(rows) }; }
     case 'today': { const t0 = J.startOfToday(Date.now()); const m = sentMsgs.filter((x) => x.at >= t0).sort((a, b) => b.at - a.at); return { title: plural(m.length, 'email') + ' sent today', lede: 'Everything that left your Gmail today, from the tasks and from you.', msgs: m }; }
@@ -491,7 +492,7 @@ function drillSpec(id) {
     case 'followups': return { title: plural(countType('followup'), 'follow-up') + ' due', lede: 'Cold emails sent 5 to 21 days ago with no reply. To follow up on a newer one, open Cold emails sent.', cards: actions.filter((a) => a.type === 'followup') };
     case 'failures': return { title: (S.bounces ? plural(S.bounces.length, 'delivery failure') : 'Delivery failures') + ' in 30 days', lede: 'Bounce notices from Gmail. The bounced emails in your tracker are under Bounced.', msgs: (S.bounces || []).slice().sort((a, b) => b.at - a.at).map((b) => ({ at: b.at, toRaw: ['mailer-daemon'], subject: b.subject, threadId: b.threadId })) };
     case 'outcome': { const rows = out.filter((r) => J.outcomeOf(r, outReplies) === val); return { title: J.OUTCOME_LABEL[val] + ': ' + rows.length, lede: val === 'silent' ? 'Sent and no answer yet. Draft a follow-up now or let the follow-up queue pick them up after 5 days.' : 'Cold emails with this outcome.', cards: outItems(rows), bulk: /bounced|unsent/.test(val) ? bulkFix(rows) : null }; }
-    case 'quality': { const rows = out.filter((r) => (r.status === 'Sent' || r.status === 'Bounced') && J.addrQuality(r) === val); return { title: (J.QUALITY_LABEL[val] || val) + ': ' + rows.length, lede: val === 'generic' || val === 'guessed' ? 'These went to an inbox or a guess. Find the named person on Apollo and follow up with them directly.' : 'Emails sent to this kind of address.', cards: outItems(rows), bulk: { apollo: rows.filter((r) => !store.apollo['o' + r.row]).map((r) => itemForOut(r)).filter((a) => a && !a.rep && nameFor(a)) } }; }
+    case 'quality': { const rows = out.filter((r) => (r.status === 'Sent' || r.status === 'Bounced') && J.addrQuality(r) === val); return { title: (J.QUALITY_LABEL[val] || val) + ': ' + rows.length, lede: val === 'generic' || val === 'guessed' ? 'These went to an inbox or a guess. Find the named person on Apollo and follow up with them directly.' : 'Emails sent to this kind of address.', cards: outItems(rows), bulk: { apollo: rows.filter((r) => !store.apollo['o' + r.row]).map((r) => itemForOut(r)).filter((a) => a && !a.rep && nameFor(a) && inShortlist(a)) } }; }
     case 'roles': return { title: plural(roles.length, 'role') + ' found', roles: roles.slice().sort(byNew) };
     case 'applied': return { title: plural(roles.filter((r) => J.APPLIED.has(r.status)).length, 'application'), roles: roles.filter((r) => J.APPLIED.has(r.status)).sort(byNew) };
     case 'via': { const l = roles.filter((r) => J.APPLIED.has(r.status) && J.channelOfRole(r) === val); return { title: 'Applied via ' + (val === 'linkedin' ? 'LinkedIn' : 'company sites') + ': ' + l.length, roles: l.sort(byNew) }; }
@@ -533,7 +534,7 @@ function viewDrill() {
     h += '<div class="bulk">';
     if (b && b.running) h += '<span class="busy">' + esc(b.label) + ': ' + b.done + ' of ' + b.total + '</span><button type="button" data-act="stop">Stop</button>';
     else if (bk) {
-      if (bk.apollo && bk.apollo.length) h += '<button type="button" class="blue" data-act="d-apollo">Find emails for ' + Math.min(10, bk.apollo.length) + ' named people on Apollo, up to ' + Math.min(10, bk.apollo.length) + ' credits</button>';
+      if (bk.apollo && bk.apollo.length) h += '<button type="button" class="blue" data-act="d-apollo">Find emails for the ' + bk.apollo.length + ' on this week\'s Apollo shortlist, up to ' + bk.apollo.length + ' credits</button>';
       if (bk.queue && bk.queue.length) h += '<button type="button" class="pri" data-act="d-queue">Queue ' + plural(bk.queue.length, 'found address', 'found addresses') + '</button>';
     }
     if (b && b.msg) h += '<span class="' + (b.err ? 'err' : 'okm') + '">' + esc(b.msg) + '</span>';
@@ -608,7 +609,11 @@ function actionCard(a) {
   else {
     x += '<div class="acts">';
     const needAp = (a.type === 'fix' || a.type === 'nudge' || (a.type === 'followup' && (a.quality === 'generic' || a.quality === 'guessed'))) && !ap;
-    if (needAp) x += '<input id="nm-' + esc(a.key) + '" class="nm" type="text" placeholder="Person to look up (founder or hiring)" value="' + esc(nameFor(a)) + '" autocomplete="off" aria-label="Name to look up on Apollo" style="max-width:300px"><button type="button" class="blue" data-act="apollo" data-key="' + esc(a.key) + '"' + (busy ? ' disabled' : '') + '>Find email, 1 Apollo credit if found</button>';
+    if (needAp) {
+      const sl = inShortlist(a), sc = apScoreOf(a);
+      x += '<input id="nm-' + esc(a.key) + '" class="nm" type="text" placeholder="Person to look up (founder or hiring)" value="' + esc(nameFor(a)) + '" autocomplete="off" aria-label="Name to look up on Apollo" style="max-width:300px">';
+      x += sl ? '<button type="button" class="blue" data-act="apollo" data-key="' + esc(a.key) + '"' + (busy ? ' disabled' : '') + '>Find email, 1 Apollo credit if found</button>' : '<span class="meta">Reply chance ' + (sc == null ? 'low' : sc) + ', not in this week\'s Apollo shortlist</span><button type="button" data-act="apollo-force" data-key="' + esc(a.key) + '"' + (busy ? ' disabled' : '') + '>Use a credit anyway</button>';
+    }
     if (a.type === 'fix' && ap) x += '<button type="button" class="pri" data-act="queue" data-key="' + esc(a.key) + '"' + (busy ? ' disabled' : '') + '>Queue for the noon run</button>';
     if (a.type !== 'fix' || ap) x += '<button type="button" class="' + (a.type === 'fix' ? '' : 'pri') + '" data-act="draft" data-key="' + esc(a.key) + '"' + (busy || (a.type === 'nudge' && !ap) ? ' disabled' : '') + '>' + (a.type === 'fix' ? 'Write it myself' : store.texts[a.key] ? 'Open draft' : 'Draft with Claude') + '</button>';
     if (a.rep && a.rep.url) x += '<a class="btn" href="' + esc(a.rep.url) + '" target="_blank" rel="noopener">Open in Gmail</a>';
@@ -629,8 +634,9 @@ function viewAct() {
   else h += '<ol>' + [cnt.reply ? 'Answer ' + plural(cnt.reply, 'reply', 'replies') + ' first. These people are already talking to you.' : '', cnt.fix ? 'Find the right address for ' + plural(cnt.fix, 'company', 'companies') + ' on Apollo and queue them.' : '', cnt.followup ? 'Send ' + plural(cnt.followup, 'follow-up') + ' to people who went quiet.' : '', st.roles.needs ? 'Finish two or three of the ' + st.roles.needs + ' forms waiting in Redirections.' : ''].filter(Boolean).slice(0, 3).map((l) => '<li>' + esc(l) + '</li>').join('') + '</ol>';
   if (S.err.claude) h += '<p class="err">' + esc(S.err.claude) + '</p>';
   h += '</div>';
+  h += apolloPanel();
   const b = S.bulk;
-  const apTodo = actions.filter((a) => !a.ap && nameFor(a) && (a.type === 'fix' || a.type === 'nudge' || (a.type === 'followup' && (a.quality === 'generic' || a.quality === 'guessed')))).length;
+  const apTodo = 0;
   const fuTodo = actions.filter((a) => a.type === 'followup' && !store.texts[a.key] && (!(a.quality === 'generic' || a.quality === 'guessed') || a.ap)).length;
   const qTodo = actions.filter((a) => a.type === 'fix' && a.ap && !a.ap.none).length;
   const saveTodo = actions.filter((a) => store.texts[a.key] && !store.drafts[a.key]).length;
@@ -741,6 +747,65 @@ function viewPipeline() {
 const findAction = (key) => actions.find((a) => a.key === key) || S.adhoc[key];
 function setBusy(key, msg) { if (msg) S.busy[key] = msg; else delete S.busy[key]; renderView(); }
 
+/* --- Apollo budget: credits go only to the likeliest replies --- */
+const AP_MIN_SCORE = 55;
+function weekStartTs() { const t0 = J.startOfToday(Date.now()); return t0 - ((new Date(t0).getDay() + 6) % 7) * J.DAY; }
+function apUsedWeek() { const w = weekStartTs(); return (store.apLog || []).filter((x) => x.at >= w && x.charged).length; }
+function apLeft() { return Math.max(0, (store.apBudget || 10) - apUsedWeek()); }
+function needsApollo(a) { return !a.ap && (a.type === 'fix' || a.type === 'nudge' || (a.type === 'followup' && (a.quality === 'generic' || a.quality === 'guessed'))); }
+function apCandidates() {
+  const rank = store.apRank && store.apRank.day === J.localISO(Date.now()) ? store.apRank.map : {};
+  return actions.filter(needsApollo).map((a) => {
+    const r = J.apolloScore(a, { roles: S.roles || [], now: Date.now() });
+    const c = rank[a.key];
+    const named = !!nameFor(a);
+    const score = Math.min(100, (c ? Math.round(r.score * 0.5 + c.score * 0.5) : r.score) + (named ? 5 : 0));
+    return { a, score, rules: r.score, why: named ? r.why.concat('name known') : r.why, claude: c || null };
+  }).sort((x, y) => y.score - x.score);
+}
+function apShortlist() { return apCandidates().filter((c) => c.score >= AP_MIN_SCORE).slice(0, apLeft()); }
+function inShortlist(a) { return apShortlist().some((c) => c.a.key === a.key); }
+function apScoreOf(a) { const c = apCandidates().find((x) => x.a.key === a.key); return c ? c.score : null; }
+async function loadApolloProfile() {
+  try { const p = await call(AP, 'apollo_users_api_profile', { include_credit_usage: true }, { write: true }); if (p && !p.error && p.num_credits_remaining != null) { S.apProfile = { credits: p.num_credits_remaining, at: Date.now() }; renderView(); } } catch (e) {}
+}
+async function rankApolloWithClaude(force) {
+  if (!sample) return;
+  const cands = apCandidates().slice(0, 40);
+  if (!cands.length) return;
+  const sig = cands.map((c) => c.a.key).sort().join(',');
+  if (!force && store.apRank && store.apRank.day === J.localISO(Date.now()) && store.apRank.sig === sig) return;
+  S.apRankBusy = true; renderView();
+  const lines = cands.map((c, i) => {
+    const a = c.a;
+    const d = a.row ? [a.company, a.row.what, a.row.signal, a.type === 'followup' ? 'already emailed a ' + a.quality + ' address, no reply' : a.row.status === 'Bounced' ? 'first email bounced' : 'never emailed'].join(' | ') : [a.company, 'applied for ' + a.role.role, a.role.location, 'fit ' + a.role.fit, a.role.why].join(' | ');
+    return i + '. ' + d.replace(/\s+/g, ' ').slice(0, 320);
+  }).join('\n');
+  const prompt = 'Yudhajit Mondal is a final-year CS student in Bengaluru looking for product, growth, BizOps and GTM roles (internship or 2027 full-time). Apollo credits are scarce, so he will only look up a person\'s email at the companies where a direct email is most likely to get a reply AND lead to a role he wants.\n\nScore each company 1 to 100 on that combined chance. Favour early-stage startups with fresh funding or launches that are hiring for product, growth or ops, a role he already applied to with good fit, and Bengaluru or remote teams. Score low for deep-tech or hardware with few product roles, large corporates where founders will not answer, stale news, and companies unlikely to hire a student.\n\nReturn ONLY a JSON array of {"id": number, "score": number, "why": "under 12 words"}.\n\n' + lines;
+  try {
+    const arr = J.parseJSONArray(await askClaude(prompt, 'default')) || [];
+    const map = {};
+    for (const o of arr) { const c = cands[Number(o && o.id)]; const sc = Number(o && o.score); if (c && sc >= 0 && sc <= 100) map[c.a.key] = { score: Math.round(sc), why: J.cleanDashes(String(o.why || '').slice(0, 90)) }; }
+    store.apRank = { day: J.localISO(Date.now()), sig, map }; save();
+  } catch (e) { S.err.aprank = claudeErr(e); }
+  S.apRankBusy = false;
+  render();
+}
+function apolloPanel() {
+  const cands = apCandidates(), list = apShortlist(), used = apUsedWeek(), budget = store.apBudget || 10, left = apLeft();
+  if (!cands.length) return '';
+  let h = '<div class="plan" style="border:1px solid var(--line);background:var(--bg)"><div class="acts" style="justify-content:space-between"><b>Apollo credits go to the likeliest replies</b><span class="meta">' + used + ' of ' + budget + ' used this week' + (S.apProfile ? ' · ' + S.apProfile.credits + ' left on your account' : '') + '</span></div>';
+  if (S.editBudget) h += '<div class="acts"><label class="meta">Credits a week <input id="ap-budget" type="number" min="0" max="200" value="' + esc(budget) + '" style="width:6em;margin-left:6px"></label><button type="button" data-act="budget-save">Save</button></div>';
+  h += '<p class="meta">Each company gets a reply-likelihood score from its news, hiring signals, stage, role fit and location' + (sample ? ', checked by Claude' : '') + '. Only scores of ' + AP_MIN_SCORE + ' or more, up to this week\'s budget, get a credit. Everything else waits.</p>';
+  if (!left) h += '<p class="okm">This week\'s budget is used. The shortlist refills on Monday.</p>';
+  else if (!list.length) h += '<p class="meta">Nobody scores high enough this week. That saves your credits.</p>';
+  else h += '<ol>' + list.map((c) => '<li><b>' + esc(c.a.company) + '</b> <span class="chip ok">' + c.score + '</span> <span class="meta">' + esc((c.claude && c.claude.why) || c.why.slice(0, 3).join(', ')) + '</span>' + (nameFor(c.a) ? '' : ' <span class="chip">needs a name</span>') + '</li>').join('') + '</ol>';
+  const named = list.filter((c) => nameFor(c.a)).length;
+  h += '<div class="acts">' + (named && !(S.bulk && S.bulk.running) ? '<button type="button" class="blue" data-act="bulk-apollo">Find emails for these ' + named + ', up to ' + named + ' credits</button>' : '') + (sample ? '<button type="button" data-act="aprank"' + (S.apRankBusy ? ' disabled' : '') + '>' + (S.apRankBusy ? 'Claude is ranking' : 'Re-rank with Claude') + '</button>' : '') + '<button type="button" data-act="budget">Change budget</button></div>';
+  if (S.err.aprank) h += '<p class="err">' + esc(S.err.aprank) + '</p>';
+  return h + '</div>';
+}
+
 /* --- Apollo ---
    Tools as the Apollo.io connector names them: apollo_people_match (1 credit per matched person, 0 if not found)
    and apollo_mixed_people_api_search (people search; not included on Apollo's free plan). */
@@ -759,14 +824,16 @@ async function apolloCall(tool, v, kind) {
     return apolloPayloadError(await call(AP, tool, J.buildApolloInput(props, v, kind), { write: true }));
   }
 }
+let apCharged = false;
+function noteApolloSpend(pl) { if (pl && (pl.person || pl.match)) apCharged = true; const m = pl && pl.mcp_credits; if (m && m.balance_after != null) S.apProfile = { credits: m.balance_after, at: Date.now() }; return pl; }
 async function apolloPerson(v, prefer) {
-  if (v.first) return J.findEmail(await apolloCall(AP_MATCH, v, 'enrich'));
+  if (v.first) return J.findEmail(noteApolloSpend(await apolloCall(AP_MATCH, v, 'enrich')));
   const titles = prefer === 'hr' ? ['head of talent', 'talent acquisition', 'recruiter', 'hr manager', 'founder', 'ceo'] : ['founder', 'co-founder', 'ceo', 'coo', 'head of growth', 'head of product'];
   const people = J.rankPeople(J.findPeople(await apolloCall(AP_SEARCH, Object.assign({}, v, { first: '', last: '', titles }), 'search')), prefer);
   const p = people[0];
   if (!p) return null;
   const n = J.splitName(p.name);
-  const r = J.findEmail(await apolloCall(AP_MATCH, Object.assign({}, v, { first: p.first || n.first, last: p.last || n.last, id: p.id, linkedin: p.linkedin }), 'enrich'));
+  const r = J.findEmail(noteApolloSpend(await apolloCall(AP_MATCH, Object.assign({}, v, { first: p.first || n.first, last: p.last || n.last, id: p.id, linkedin: p.linkedin }), 'enrich')));
   return r ? Object.assign({}, r, { name: r.name || p.name, title: r.title || p.title }) : null;
 }
 function apKey(a) { return a.row ? 'o' + a.row.row : a.role ? 'r' + a.role.row : ''; }
@@ -775,23 +842,29 @@ async function apolloFor(a) {
   const k = apKey(a); if (!k) return;
   const n = J.splitName(nameFor(a));
   const v = a.row ? { first: n.first, last: n.last, company: J.shortCo(a.row.company), domain: J.guessDomain(a.row) } : { first: n.first, last: n.last, company: J.shortCo(a.role.company), domain: J.guessDomain(a.role) };
-  const r = await apolloPerson(v, a.row ? 'founder' : 'hr');
+  apCharged = false;
+  let r;
+  try { r = await apolloPerson(v, a.row ? 'founder' : 'hr'); }
+  finally { store.apLog = (store.apLog || []).filter((x) => x.at > Date.now() - 60 * J.DAY); store.apLog.push({ at: Date.now(), key: a.key, charged: apCharged }); save(); }
   const before = a.row ? J.emails(a.row.email).map(J.norm) : [];
   store.apollo[k] = r ? Object.assign(r, { name: r.name || nameFor(a), at: Date.now(), same: before.includes(J.norm(r.email)) }) : { none: true, at: Date.now(), note: v.first ? 'Apollo had no work email for ' + nameFor(a) : 'no name to look up' };
   if (r) todayLog().found++;
   save();
 }
-async function apolloOne(key) {
+async function apolloOne(key, force) {
   const a = findAction(key); if (!a) return;
   const inp = $('nm-' + key);
   if (inp) { const t = inp.value.trim(); store.names = store.names || {}; if (t) store.names[key] = t; else delete store.names[key]; save(); }
+  if (!force && !inShortlist(a) && !confirmForce(key)) return;
   if (!nameFor(a) && !S.apSearchOk) { S.err[key] = 'Type the name of a founder or hiring person there (LinkedIn has it), then press Find email.'; renderView(); return; }
   delete S.err[key];
   setBusy(key, 'Looking up ' + (nameFor(a) || 'people') + ' on Apollo');
   try { await apolloFor(a); } catch (e) { S.err[key] = errText(e, AP); }
   delete S.busy[key];
   render();
+  loadApolloProfile();
 }
+function confirmForce(key) { if (S.forceAsk === key) { S.forceAsk = null; return true; } S.forceAsk = key; S.err[key] = 'Not in this week\'s shortlist. Press "Use a credit anyway" again to spend 1 credit here.'; renderView(); return false; }
 
 /* --- tracker writes --- */
 async function queueFix(key, quiet) {
@@ -945,7 +1018,7 @@ async function runBulk(label, items, fn) {
   if (ok) celebrate(label + ': ' + ok + ' done. Nice.');
   render();
 }
-const bulkApollo = () => runBulk('Apollo lookups', actions.filter((a) => !a.ap && nameFor(a) && (a.type === 'fix' || a.type === 'nudge' || (a.type === 'followup' && (a.quality === 'generic' || a.quality === 'guessed')))).slice(0, 10), async (a) => { try { await apolloFor(a); return true; } catch (e) { S.err[a.key] = errText(e, AP); throw Object.assign({}, e, { message: errText(e, AP) }); } });
+const bulkApollo = () => runBulk('Apollo lookups', apShortlist().map((c) => c.a).filter((a) => nameFor(a)), async (a) => { try { await apolloFor(a); return true; } catch (e) { S.err[a.key] = errText(e, AP); throw Object.assign({}, e, { message: errText(e, AP) }); } }).then(loadApolloProfile);
 const bulkQueue = () => runBulk('Queued', actions.filter((a) => a.type === 'fix' && a.ap && !a.ap.none), (a) => queueFix(a.key, true));
 const bulkFollowups = () => runBulk('Follow-ups drafted', actions.filter((a) => a.type === 'followup' && !store.texts[a.key] && (!(a.quality === 'generic' || a.quality === 'guessed') || a.ap)).slice(0, 8), (a) => draftItem(a.key, true));
 const bulkSave = () => runBulk('Saved to Gmail', actions.filter((a) => store.texts[a.key] && !store.drafts[a.key]), (a) => saveDraft(a.key, true));
@@ -972,7 +1045,11 @@ document.addEventListener('click', (ev) => {
       fn.call(desk.install).then((r) => { if (r === 'installed') S.install = 'installed'; renderTop(); }, () => toast('Use Install as app in the artifact menu of the Claude desktop app.'));
       break;
     }
-    case 'apollo': apolloOne(key); break;
+    case 'apollo': apolloOne(key, true); break;
+    case 'apollo-force': apolloOne(key, false); break;
+    case 'aprank': rankApolloWithClaude(true); break;
+    case 'budget': S.editBudget = !S.editBudget; renderView(); break;
+    case 'budget-save': { const v = Math.max(0, Math.min(200, Number(($('ap-budget') || {}).value) || 0)); store.apBudget = v; save(); S.editBudget = false; render(); break; }
     case 'queue': queueFix(key, false); break;
     case 'draft': openDraft(key); break;
     case 'redraft': draftItem(key, false); break;
@@ -995,7 +1072,7 @@ document.addEventListener('click', (ev) => {
     case 'goals': S.editGoals = true; renderTop(); break;
     case 'goals-save': { const a1 = Math.max(1, Math.min(500, Number(($('g-apps') || {}).value) || 20)), p1 = Math.max(1, Math.min(2000, Number(($('g-people') || {}).value) || 60)); store.goals = { apps: a1, people: p1 }; save(); S.editGoals = false; renderTop(); break; }
     case 'dmore': S.dN += 60; renderView(); break;
-    case 'd-apollo': if (S.drillBulk && S.drillBulk.apollo) runBulk('Apollo lookups', S.drillBulk.apollo.slice(0, 10), async (a) => { try { await apolloFor(a); return true; } catch (e) { S.err[a.key] = errText(e, AP); throw Object.assign({}, e, { message: errText(e, AP) }); } }); break;
+    case 'd-apollo': if (S.drillBulk && S.drillBulk.apollo) runBulk('Apollo lookups', S.drillBulk.apollo.slice(0, apLeft()), async (a) => { try { await apolloFor(a); return true; } catch (e) { S.err[a.key] = errText(e, AP); throw Object.assign({}, e, { message: errText(e, AP) }); } }); break;
     case 'd-queue': if (S.drillBulk && S.drillBulk.queue) runBulk('Queued', S.drillBulk.queue, (a) => queueFix(a.key, true)); break;
     case 'applied': b.disabled = true; setRoleStatus(n, 'Applied'); break;
     case 'skip': b.disabled = true; setRoleStatus(n, 'Skipped'); break;

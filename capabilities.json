@@ -1,11 +1,42 @@
 {
   "mcp": {
     "servers": [
-      { "server": "Google Sheets", "tools": ["get_values", "update_values"] },
-      { "server": "Gmail", "tools": ["search_threads", "get_thread", "create_draft", "list_drafts"] },
-      { "server": "Google Drive", "tools": ["read_file_content"] },
-      { "server": "Apollo.io", "tools": ["apollo_people_match", "apollo_mixed_people_api_search"] },
-      { "server": "Claude Code Remote", "tools": ["list_triggers"] }
+      {
+        "server": "Google Sheets",
+        "tools": [
+          "get_values",
+          "update_values"
+        ]
+      },
+      {
+        "server": "Gmail",
+        "tools": [
+          "search_threads",
+          "get_thread",
+          "create_draft",
+          "list_drafts"
+        ]
+      },
+      {
+        "server": "Google Drive",
+        "tools": [
+          "read_file_content"
+        ]
+      },
+      {
+        "server": "Apollo.io",
+        "tools": [
+          "apollo_people_match",
+          "apollo_mixed_people_api_search",
+          "apollo_users_api_profile"
+        ]
+      },
+      {
+        "server": "Claude Code Remote",
+        "tools": [
+          "list_triggers"
+        ]
+      }
     ]
   },
   "sample": {},
