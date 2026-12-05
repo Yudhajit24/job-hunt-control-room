@@ -359,30 +359,45 @@
   /* ---------- Apollo worthiness: who deserves a credit ---------- */
   const DEEPTECH = /robot|space|satellite|semiconductor|fusion|drone|rocket|aerospace|biotech|chemical|materials|hardware|venom|diesel|reactor|propulsion|actuator|sensor|defen[cs]e|jet engine/i;
   const HIRING = /hiring|expand(ing)? (the )?team|strategic hires|plans to hire|team build|founder'?s office|leadership team|growing .*team|india hiring|sales, ops/i;
+  /* Money: how much they raised, in rough USD millions (Rs 1 Cr is about $0.12M). */
+  function fundingUSDm(signal) {
+    const t = s(signal).replace(/,/g, '');
+    let best = 0, m;
+    const usd = /\$\s?(\d+(?:\.\d+)?)\s?(m|mn|million|k|b|bn|billion)\b/gi;
+    while ((m = usd.exec(t))) { const v = parseFloat(m[1]) * (/^k/i.test(m[2]) ? 0.001 : /^b/i.test(m[2]) ? 1000 : 1); if (v > best) best = v; }
+    const inr = /(?:rs\.?|inr|₹)\s?(\d+(?:\.\d+)?)\s?(cr|crore|lakh)/gi;
+    while ((m = inr.exec(t))) { const v = parseFloat(m[1]) * (/lakh/i.test(m[2]) ? 0.0012 : 0.12); if (v > best) best = v; }
+    return best;
+  }
+  /* Who deserves an Apollo credit: the company has money to hire, and he fits. Age of the news does not matter on its own. */
   function apolloScore(a, c) {
-    const now = (c && c.now) || Date.now(), roles = (c && c.roles) || [];
+    const roles = (c && c.roles) || [];
     const why = [];
-    let sc = 0;
-    const text = [a.row && a.row.what, a.row && a.row.signal, a.row && a.row.notes, a.role && a.role.role, a.role && a.role.why].filter(Boolean).join(' ');
+    let sc;
     if (a.type === 'nudge') {
       const fit = Number(a.role.fit) || 3;
-      sc = 30 + fit * 8; why.push('Applied, fit ' + fit);
-      if (a.age <= 10) { sc += 10; why.push('applied ' + Math.round(a.age) + ' days ago'); }
-      if (/bengaluru|bangalore/i.test(a.role.location)) { sc += 6; why.push('Bengaluru'); }
+      sc = 20 + fit * 10; why.push('applied, fit ' + fit);
+      sc += 10; why.push('posted a paid role, so has budget');
+      if (/bengaluru|bangalore|remote/i.test(a.role.location)) { sc += 5; why.push(/remote/i.test(a.role.location) ? 'remote' : 'Bengaluru'); }
     } else {
       const r = a.row;
-      sc = a.type === 'followup' ? 34 : 26;
-      const age = (now - isoTime(r.found)) / DAY;
-      if (age <= 7) { sc += 20; why.push('fresh news, ' + Math.max(0, Math.round(age)) + ' days old'); } else if (age <= 14) { sc += 12; why.push('news ' + Math.round(age) + ' days old'); } else if (age <= 30) sc += 4; else { sc -= 10; why.push('older news'); }
+      const text = [r.what, r.signal, r.notes].join(' ');
+      sc = 20;
+      const usd = fundingUSDm(r.signal);
+      if (usd >= 10) { sc += 24; why.push('well funded, about $' + Math.round(usd) + 'M'); }
+      else if (usd >= 3) { sc += 18; why.push('funded, about $' + usd.toFixed(1) + 'M'); }
+      else if (usd >= 1) { sc += 12; why.push('seed money, about $' + usd.toFixed(1) + 'M'); }
+      else if (usd > 0) { sc += 5; why.push('small round'); }
+      else if (/invest|acquir|stake|grant|backed/i.test(r.signal)) { sc += 8; why.push('fresh backing'); }
+      if (/profitab|revenue|arr\b/i.test(text)) { sc += 6; why.push('has revenue'); }
       const posted = roles.find((x) => companyKey(x.company) === companyKey(r.company));
-      if (posted || channelOfOut(r) === 'appmail') { sc += 22; why.push(posted ? 'has a ' + posted.role + ' role' : 'role posted'); if (posted && Number(posted.fit) >= 4) sc += 6; }
-      if (HIRING.test(text)) { sc += 14; why.push('says it is hiring'); }
-      if (/pre-?seed|\bseed\b|angel/i.test(r.signal)) { sc += 8; why.push('early stage, founders reachable'); }
-      if (/series [c-f]|\$\s?[5-9]\d\s?m|\$\s?\d{3}|rs\.?\s?\d{3,}\s?cr/i.test(r.signal)) sc -= 6;
-      if (DEEPTECH.test(text)) { sc -= 22; why.push('deep-tech, few product roles'); }
-      if (/bengaluru|bangalore|hsr|koramangala/i.test(text)) { sc += 8; why.push('Bengaluru'); }
-      if (a.quality === 'generic') { sc += 6; why.push('only a generic inbox so far'); }
-      if (r.status === 'Bounced') { sc += 4; why.push('first email bounced'); }
+      if (posted) { const f = Number(posted.fit) || 3; sc += 10 + f * 4; why.push('has a ' + posted.role + ' role, fit ' + f); }
+      else if (channelOfOut(r) === 'appmail') { sc += 18; why.push('role posted for you'); }
+      if (HIRING.test(text)) { sc += 10; why.push('says it is hiring'); }
+      if (DEEPTECH.test(text)) { sc -= 24; why.push('deep-tech, few product roles'); }
+      else if (/consumer|d2c|app|platform|marketplace|saas|fintech|wealth|lending|commerce|ai\b|software|edtech|health ?tech|mobility|gaming|tech-led|technology/i.test(text)) { sc += 8; why.push('product-led business'); }
+      if (/bengaluru|bangalore|hsr|koramangala/i.test(text)) { sc += 5; why.push('Bengaluru'); }
+      if (a.quality === 'generic') { sc += 3; why.push('only a generic inbox so far'); }
     }
     return { score: Math.max(0, Math.min(100, Math.round(sc))), why };
   }
@@ -479,6 +494,6 @@
     return people.slice().sort((a, b) => score(a) - score(b));
   }
 
-  const api = { ME, DAY, emails, norm, domainOf, isMe, isGenericAddr, idTime, localISO, startOfToday, isoTime, countBy, parseRoles, parseOutreach, parseAlerts, channelOfRole, channelOfOut, CHANNEL_LABEL, sourceBucket, cityOf, typeOf, blockerOf, skipReasonOf, addrQuality, QUALITY_LABEL, sentIndex, sentHit, outreachDomains, rowForSender, companyKey, matchCompany, stripQuoted, classify, INTENT_LABEL, pocName, splitName, guessDomain, cleanDashes, shortCo, computeStats, buildActions, outcomeOf, OUTCOME_LABEL, humanReply, replyKind, ACTION_LABEL, parseJSONArray, cleanAnalysis, apolloScore, buildApolloInput, findEmail, findPeople, rankPeople, APPLIED };
+  const api = { ME, DAY, emails, norm, domainOf, isMe, isGenericAddr, idTime, localISO, startOfToday, isoTime, countBy, parseRoles, parseOutreach, parseAlerts, channelOfRole, channelOfOut, CHANNEL_LABEL, sourceBucket, cityOf, typeOf, blockerOf, skipReasonOf, addrQuality, QUALITY_LABEL, sentIndex, sentHit, outreachDomains, rowForSender, companyKey, matchCompany, stripQuoted, classify, INTENT_LABEL, pocName, splitName, guessDomain, cleanDashes, shortCo, computeStats, buildActions, outcomeOf, OUTCOME_LABEL, humanReply, replyKind, ACTION_LABEL, parseJSONArray, cleanAnalysis, apolloScore, fundingUSDm, buildApolloInput, findEmail, findPeople, rankPeople, APPLIED };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.JH = api;
 })(typeof window !== 'undefined' ? window : globalThis);
